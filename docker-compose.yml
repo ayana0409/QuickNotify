@@ -1,20 +1,41 @@
 services:
-  quicknotify:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: quicknotify
-    ports:
-      - "8080:8080"
-    # All configuration comes from the single .env file.
-    # Copy .env.example to .env and fill in your values before running.
+  quick-notify:
+    build: .
+    container_name: quick-notify
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - internal-net
+      - proxy-net
+      - quickbite-net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+        reservations:
+          cpus: "0.1"
+          memory: 64M
     env_file:
       - .env
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/healthz"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy-net
+      - traefik.http.routers.quicknotify.rule=(Host(`thuandd.io.vn`) || Host(`traefik`)) && PathPrefix(`/quick-notify`)
+      - traefik.http.routers.quicknotify.entrypoints=web
+      - traefik.http.services.quicknotify.loadbalancer.server.port=8080
+      - traefik.http.routers.quicknotify.middlewares=quicknotify-strip
+      - traefik.http.middlewares.quicknotify-strip.stripprefix.prefixes=/quick-notify
+
+networks:
+  proxy-net:
+    external: true
+  internal-net:
+    external: true
+  quickbite-net:
+    external: true
 
