@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -79,7 +80,11 @@ func initHTTPServer(
 		}
 
 		if err := dispatcher.ProcessEvent(r.Context(), env); err != nil {
-			http.Error(w, fmt.Sprintf("Failed to dispatch notification: %v", err), http.StatusBadRequest)
+			statusCode := http.StatusBadRequest
+			if errors.Is(err, domain.ErrDeliveryFailed) && !errors.Is(err, domain.ErrValidation) {
+				statusCode = http.StatusBadGateway
+			}
+			http.Error(w, fmt.Sprintf("Failed to dispatch notification: %v", err), statusCode)
 			return
 		}
 

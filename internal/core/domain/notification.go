@@ -1,5 +1,38 @@
 package domain
 
+import (
+	"context"
+	"errors"
+)
+
+var (
+	// ErrValidation indicates invalid notification input, target, or template parameters.
+	ErrValidation = errors.New("validation error")
+
+	// ErrDeliveryFailed indicates an upstream delivery failure (e.g., SMTP or HTTP API error).
+	ErrDeliveryFailed = errors.New("delivery failed")
+)
+
+type contextKey string
+
+const eventIDContextKey contextKey = "quicknotify_event_id"
+
+// WithEventID attaches the notification event_id to ctx for downstream adapters.
+func WithEventID(ctx context.Context, eventID string) context.Context {
+	return context.WithValue(ctx, eventIDContextKey, eventID)
+}
+
+// EventIDFromContext extracts the notification event_id from ctx if present.
+func EventIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if id, ok := ctx.Value(eventIDContextKey).(string); ok {
+		return id
+	}
+	return ""
+}
+
 // Scope represents the broadcasting scope level of a notification.
 type Scope string
 
@@ -32,6 +65,7 @@ type TargetInfo struct {
 type ContentInfo struct {
 	Type       string                 `json:"type"`                  // "raw" or "template"
 	TemplateID string                 `json:"template_id,omitempty"` // Identifier when type is "template"
+	Subject    string                 `json:"subject,omitempty"`     // Optional custom email subject
 	Data       map[string]interface{} `json:"data"`                  // Dynamic key-value payload
 }
 

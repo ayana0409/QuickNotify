@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -105,11 +106,12 @@ func TestHTTPServer_AdminWorkflow(t *testing.T) {
 
 type mockNotificationService struct {
 	lastEnvelope domain.NotificationEnvelope
+	returnErr    error
 }
 
 func (m *mockNotificationService) ProcessEvent(ctx context.Context, env domain.NotificationEnvelope) error {
 	m.lastEnvelope = env
-	return nil
+	return m.returnErr
 }
 
 func TestHTTPServer_InboundAPIKeyAndScopeGuard(t *testing.T) {
@@ -442,6 +444,74 @@ func TestHTTPServer_ScheduleManagementAPI(t *testing.T) {
 	_ = json.NewDecoder(rec7.Body).Decode(&emptyList)
 	if len(emptyList) != 0 {
 		t.Fatalf("expected 0 schedules after deletion, got %d", len(emptyList))
+	}
+}
+
+func TestHTTPServer_NotifyErrorStatusMapping(t *testing.T) {
+	logger := zap.NewNop()
+	wsHub := websocket.NewHub(logger)
+	consumerManager := kafka.NewConsumerManager(nil, nil, logger)
+	mockSvc := &mockNotificationService{}
+
+	cfg := &config.AppConfig{
+		Server: config.ServerConfig{
+			HTTPPort:       8080,
+			AllowedOrigins: []string{"*"},
+		},
+		Projects: config.ProjectRegistry{
+			Projects: []domain.ProjectCredential{
+				{
+					ProjectID:     "quicktest",
+					Name:          "QuickTest",
+					APIKey:        "key_quicktest",
+					AllowedScopes: []string{"user"},
+					Enabled:       true,
+				},
+			},
+			APIKeyIndex: map[string]domain.ProjectCredential{
+				"key_quicktest": {
+					ProjectID:     "quicktest",
+					APIKey:        "key_quicktest",
+					AllowedScopes: []string{"user"},
+					Enabled:       true,
+				},
+			},
+		},
+	}
+
+	srv := initHTTPServer(cfg, wsHub, mockSvc, consumerManager, nil, nil, logger)
+
+	payload, _ := json.Marshal(domain.NotificationEnvelope{
+		EventID:   "evt_err_map",
+		ProjectID: "quicktest",
+		Scope:     domain.ScopeUser,
+		Channels:  []domain.Channel{domain.ChannelEmail},
+		Target:    domain.TargetInfo{Email: "user@example.com"},
+		Content: domain.ContentInfo{
+			Type:    "template",
+			Subject: "Reset password",
+			Data:    map[string]interface{}{"fullName": "User"},
+		},
+	})
+
+	// 1. Validation error -> 400 Bad Request
+	mockSvc.returnErr = fmt.Errorf("%w: invalid target email", domain.ErrValidation)
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/notify", bytes.NewReader(payload))
+	req1.Header.Set("X-API-Key", "key_quicktest")
+	rec1 := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for ErrValidation, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	// 2. Delivery failure -> 502 Bad Gateway
+	mockSvc.returnErr = fmt.Errorf("%w: smtp timeout", domain.ErrDeliveryFailed)
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/notify", bytes.NewReader(payload))
+	req2.Header.Set("X-API-Key", "key_quicktest")
+	rec2 := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 Bad Gateway for ErrDeliveryFailed, got %d: %s", rec2.Code, rec2.Body.String())
 	}
 }
 
