@@ -257,3 +257,55 @@ RESEND_API_KEY=re_live_test_123
 	}
 }
 
+func TestLoadConfig_EmailProjectsAndFallback(t *testing.T) {
+	f, err := os.CreateTemp("", "quicknotify-email-projects-*.env")
+	if err != nil {
+		t.Fatalf("create temp file: %v", err)
+	}
+	defer os.Remove(f.Name())
+
+	_, _ = f.WriteString(`
+EMAIL_ENABLED=true
+EMAIL_PROVIDER=smtp
+EMAIL_HOST=smtp.default.local
+EMAIL_PORT=587
+EMAIL_FROM=no-reply@default.local
+EMAIL_FALLBACK_TO_DEFAULT=false
+EMAIL_PROJECTS='[
+  {
+    "project_id": "quicktest",
+    "default_app_name": "QuickTest",
+    "provider": "resend",
+    "from": "QuickTest <no-reply@quicktest.example.com>",
+    "resend_api_key": "re_qt_123"
+  },
+  {
+    "project_id": "quickbite",
+    "enabled": false,
+    "port": 465
+  }
+]'
+`)
+	f.Close()
+
+	cfg, err := LoadConfig(f.Name())
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.EmailFallbackToDefault != false {
+		t.Fatalf("expected EmailFallbackToDefault=false")
+	}
+	if len(cfg.EmailProjects) != 2 {
+		t.Fatalf("expected 2 email projects, got %d", len(cfg.EmailProjects))
+	}
+	if cfg.EmailProjects[0].ProjectID != "quicktest" || cfg.EmailProjects[0].Enabled != nil {
+		t.Fatalf("expected quicktest with nil Enabled (inherit), got %+v", cfg.EmailProjects[0])
+	}
+	if cfg.EmailProjects[1].Enabled == nil || *cfg.EmailProjects[1].Enabled != false {
+		t.Fatalf("expected quickbite Enabled=false pointer")
+	}
+	if cfg.EmailProjects[1].Port == nil || *cfg.EmailProjects[1].Port != 465 {
+		t.Fatalf("expected quickbite Port=465 pointer")
+	}
+}
+

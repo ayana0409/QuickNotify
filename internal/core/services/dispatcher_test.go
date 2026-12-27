@@ -32,15 +32,17 @@ func (m *mockWSPort) PushToAll(payload []byte) error {
 }
 
 type mockEmailPort struct {
-	sentEmails  []string
-	lastEventID string
-	lastContent domain.ContentInfo
-	returnErr   error
+	sentEmails    []string
+	lastEventID   string
+	lastProjectID string
+	lastContent   domain.ContentInfo
+	returnErr     error
 }
 
 func (m *mockEmailPort) SendEmail(ctx context.Context, target domain.TargetInfo, content domain.ContentInfo) error {
 	m.sentEmails = append(m.sentEmails, target.Email)
 	m.lastEventID = domain.EventIDFromContext(ctx)
+	m.lastProjectID = domain.ProjectIDFromContext(ctx)
 	m.lastContent = content
 	return m.returnErr
 }
@@ -155,6 +157,9 @@ func TestDispatcher_EmailErrorPropagationAndContext(t *testing.T) {
 	}
 	if emailMock.lastEventID != "evt_pwd_reset_123" {
 		t.Fatalf("expected event_id evt_pwd_reset_123 in context, got: %q", emailMock.lastEventID)
+	}
+	if emailMock.lastProjectID != "quicktest" {
+		t.Fatalf("expected project_id quicktest in context, got: %q", emailMock.lastProjectID)
 	}
 	if emailMock.lastContent.Subject != "Đặt lại mật khẩu" {
 		t.Fatalf("expected subject to be forwarded, got: %q", emailMock.lastContent.Subject)

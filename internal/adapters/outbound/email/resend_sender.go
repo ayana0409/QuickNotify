@@ -64,17 +64,19 @@ func (s *ResendSender) SendEmail(ctx context.Context, target domain.TargetInfo, 
 	}
 
 	subject := resolveSubject(content)
-	rendered, err := renderContent(content)
+	rendered, err := renderContentWithDefaultAppName(content, s.cfg.DefaultAppName)
 	if err != nil {
 		return err
 	}
 
 	eventID := domain.EventIDFromContext(ctx)
+	projectID := domain.ProjectIDFromContext(ctx)
 
 	if !s.cfg.Enabled {
 		// Never log raw email body or resetUrl even in mock/dev mode.
 		s.logger.Info("[DEV/DEMO] Email sending simulated (EMAIL_ENABLED=false)",
 			zap.String("event_id", eventID),
+			zap.String("project_id", projectID),
 			zap.String("provider", ProviderResend),
 			zap.String("to", toAddr.Address),
 			zap.String("subject", subject),
@@ -111,6 +113,7 @@ func (s *ResendSender) SendEmail(ctx context.Context, target domain.TargetInfo, 
 	if err != nil {
 		s.logger.Error("Failed to send email via Resend API",
 			zap.String("event_id", eventID),
+			zap.String("project_id", projectID),
 			zap.String("provider", ProviderResend),
 			zap.String("to", toAddr.Address),
 			zap.String("template_id", content.TemplateID),
@@ -124,6 +127,7 @@ func (s *ResendSender) SendEmail(ctx context.Context, target domain.TargetInfo, 
 		errSnippet, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		s.logger.Error("Resend API returned non-2xx status",
 			zap.String("event_id", eventID),
+			zap.String("project_id", projectID),
 			zap.String("provider", ProviderResend),
 			zap.String("to", toAddr.Address),
 			zap.String("template_id", content.TemplateID),
@@ -134,6 +138,7 @@ func (s *ResendSender) SendEmail(ctx context.Context, target domain.TargetInfo, 
 
 	s.logger.Info("Email sent successfully via Resend API",
 		zap.String("event_id", eventID),
+		zap.String("project_id", projectID),
 		zap.String("provider", ProviderResend),
 		zap.String("to", toAddr.Address),
 		zap.String("template_id", content.TemplateID),

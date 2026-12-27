@@ -146,7 +146,7 @@ func (d *Dispatcher) dispatchEmail(ctx context.Context, env domain.NotificationE
 		return fmt.Errorf("%w: target email is empty", domain.ErrValidation)
 	}
 
-	emailCtx := domain.WithEventID(ctx, env.EventID)
+	emailCtx := domain.WithProjectID(domain.WithEventID(ctx, env.EventID), env.ProjectID)
 	if err := d.emailAdapter.SendEmail(emailCtx, env.Target, env.Content); err != nil {
 		d.logger.Error("Failed to dispatch email",
 			zap.String("event_id", env.EventID),

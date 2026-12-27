@@ -56,7 +56,11 @@ func New(envPath string) (*App, error) {
 
 	// 3. Initialise outbound adapters
 	wsHub := websocket.NewHub(logger)
-	emailSender, err := email.NewSender(cfg.Email, logger)
+	emailSender, err := email.NewRouterSender(email.MultiTenantConfig{
+		Default:           cfg.Email,
+		FallbackToDefault: cfg.EmailFallbackToDefault,
+		Projects:          cfg.EmailProjects,
+	}, logger)
 	if err != nil {
 		return nil, fmt.Errorf("init email sender: %w", err)
 	}

@@ -131,15 +131,23 @@ func extractPositiveInt(data map[string]interface{}, key string, defaultVal int)
 }
 
 // renderPasswordReset validates inputs and renders both HTML and plain-text bodies for password_reset.
-func renderPasswordReset(data map[string]interface{}) (RenderedEmail, error) {
+func renderPasswordReset(data map[string]interface{}, defaultAppName string) (RenderedEmail, error) {
 	rawURL := extractString(data, "resetUrl", "")
 	resetURL, err := validateResetURL(rawURL)
 	if err != nil {
 		return RenderedEmail{}, err
 	}
 
+	appName := extractString(data, "appName", "")
+	if appName == "" {
+		appName = strings.TrimSpace(defaultAppName)
+	}
+	if appName == "" {
+		appName = "QuickTest"
+	}
+
 	tplData := passwordResetData{
-		AppName:          extractString(data, "appName", "QuickTest"),
+		AppName:          appName,
 		FullName:         extractString(data, "fullName", "bạn"),
 		ResetURL:         resetURL,
 		ExpiresInMinutes: extractPositiveInt(data, "expiresInMinutes", 15),
@@ -167,8 +175,13 @@ func renderPasswordReset(data map[string]interface{}) (RenderedEmail, error) {
 	}, nil
 }
 
-// renderContent renders ContentInfo into plain-text and optional HTML email bodies.
+// renderContent renders ContentInfo into plain-text and optional HTML email bodies using default fallback app name.
 func renderContent(content domain.ContentInfo) (RenderedEmail, error) {
+	return renderContentWithDefaultAppName(content, "")
+}
+
+// renderContentWithDefaultAppName renders ContentInfo with a project-specific fallback app name for templates.
+func renderContentWithDefaultAppName(content domain.ContentInfo, defaultAppName string) (RenderedEmail, error) {
 	switch content.Type {
 	case "raw":
 		if msg, ok := content.Data["message"].(string); ok {
@@ -178,7 +191,7 @@ func renderContent(content domain.ContentInfo) (RenderedEmail, error) {
 	case "template":
 		switch content.TemplateID {
 		case "password_reset":
-			return renderPasswordReset(content.Data)
+			return renderPasswordReset(content.Data, defaultAppName)
 		default:
 			keys := make([]string, 0, len(content.Data))
 			for k := range content.Data {

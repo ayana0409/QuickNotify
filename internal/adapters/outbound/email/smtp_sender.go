@@ -19,14 +19,15 @@ const defaultSMTPTimeout = 10 * time.Second
 
 // Config holds email provider and SMTP server connection parameters.
 type Config struct {
-	Provider     string `mapstructure:"provider"`
-	Host         string `mapstructure:"host"`
-	Port         int    `mapstructure:"port"`
-	Username     string `mapstructure:"username"`
-	Password     string `mapstructure:"password"`
-	From         string `mapstructure:"from"`
-	ResendAPIKey string `mapstructure:"resend_api_key"`
-	Enabled      bool   `mapstructure:"enabled"` // Toggle actual sending vs mock logging
+	Provider       string `mapstructure:"provider"`
+	Host           string `mapstructure:"host"`
+	Port           int    `mapstructure:"port"`
+	Username       string `mapstructure:"username"`
+	Password       string `mapstructure:"password"`
+	From           string `mapstructure:"from"`
+	ResendAPIKey   string `mapstructure:"resend_api_key"`
+	DefaultAppName string `mapstructure:"default_app_name" json:"default_app_name"`
+	Enabled        bool   `mapstructure:"enabled"` // Toggle actual sending vs mock logging
 }
 
 // SMTPSender implements ports.EmailPort for synchronous SMTP email delivery.
@@ -64,17 +65,19 @@ func (s *SMTPSender) SendEmail(ctx context.Context, target domain.TargetInfo, co
 	}
 
 	subject := resolveSubject(content)
-	rendered, err := renderContent(content)
+	rendered, err := renderContentWithDefaultAppName(content, s.cfg.DefaultAppName)
 	if err != nil {
 		return err
 	}
 
 	eventID := domain.EventIDFromContext(ctx)
+	projectID := domain.ProjectIDFromContext(ctx)
 
 	if !s.cfg.Enabled {
 		// Never log raw email body or resetUrl even in mock/dev mode.
 		s.logger.Info("[DEV/DEMO] Email sending simulated (EMAIL_ENABLED=false)",
 			zap.String("event_id", eventID),
+			zap.String("project_id", projectID),
 			zap.String("provider", "smtp"),
 			zap.String("to", toAddr.Address),
 			zap.String("subject", subject),
@@ -97,6 +100,7 @@ func (s *SMTPSender) SendEmail(ctx context.Context, target domain.TargetInfo, co
 	if err := s.deliverSMTP(ctx, fromAddr.Address, toAddr.Address, message); err != nil {
 		s.logger.Error("Failed to send SMTP email",
 			zap.String("event_id", eventID),
+			zap.String("project_id", projectID),
 			zap.String("provider", "smtp"),
 			zap.String("to", toAddr.Address),
 			zap.String("template_id", content.TemplateID),
@@ -107,6 +111,7 @@ func (s *SMTPSender) SendEmail(ctx context.Context, target domain.TargetInfo, co
 
 	s.logger.Info("Email sent successfully via SMTP",
 		zap.String("event_id", eventID),
+		zap.String("project_id", projectID),
 		zap.String("provider", "smtp"),
 		zap.String("to", toAddr.Address),
 		zap.String("template_id", content.TemplateID),

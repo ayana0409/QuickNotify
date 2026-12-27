@@ -15,7 +15,10 @@ var (
 
 type contextKey string
 
-const eventIDContextKey contextKey = "quicknotify_event_id"
+const (
+	eventIDContextKey   contextKey = "quicknotify_event_id"
+	projectIDContextKey contextKey = "quicknotify_project_id"
+)
 
 // WithEventID attaches the notification event_id to ctx for downstream adapters.
 func WithEventID(ctx context.Context, eventID string) context.Context {
@@ -28,6 +31,22 @@ func EventIDFromContext(ctx context.Context) string {
 		return ""
 	}
 	if id, ok := ctx.Value(eventIDContextKey).(string); ok {
+		return id
+	}
+	return ""
+}
+
+// WithProjectID attaches the notification project_id to ctx for downstream multi-tenant adapters.
+func WithProjectID(ctx context.Context, projectID string) context.Context {
+	return context.WithValue(ctx, projectIDContextKey, projectID)
+}
+
+// ProjectIDFromContext extracts the notification project_id from ctx if present.
+func ProjectIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if id, ok := ctx.Value(projectIDContextKey).(string); ok {
 		return id
 	}
 	return ""
