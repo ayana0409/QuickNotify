@@ -197,11 +197,13 @@ func LoadConfig(envPath string) (*AppConfig, error) {
 
 	// --- Email ---
 	cfg.Email.Enabled = getBool(env, "EMAIL_ENABLED", false)
+	cfg.Email.Provider = getString(env, "EMAIL_PROVIDER", "smtp")
 	cfg.Email.Host = getString(env, "EMAIL_HOST", "localhost")
 	cfg.Email.Port = getInt(env, "EMAIL_PORT", 587)
 	cfg.Email.Username = getString(env, "EMAIL_USERNAME", "")
 	cfg.Email.Password = getString(env, "EMAIL_PASSWORD", "")
 	cfg.Email.From = getString(env, "EMAIL_FROM", "no-reply@quicknotify.local")
+	cfg.Email.ResendAPIKey = getString(env, "RESEND_API_KEY", "")
 
 	// --- Log ---
 	cfg.Log.Level = getString(env, "LOG_LEVEL", "debug")

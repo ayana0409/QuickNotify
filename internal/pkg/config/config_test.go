@@ -216,3 +216,44 @@ func TestLoadConfig_ProjectCredentials(t *testing.T) {
 	}
 }
 
+func TestLoadConfig_EmailProviderAndResendKey(t *testing.T) {
+	f, err := os.CreateTemp("", "quicknotify-email-*.env")
+	if err != nil {
+		t.Fatalf("create temp file: %v", err)
+	}
+	defer os.Remove(f.Name())
+
+	_, _ = f.WriteString(`
+EMAIL_ENABLED=true
+EMAIL_PROVIDER=resend
+EMAIL_FROM=no-reply@quicktest.example.com
+RESEND_API_KEY=re_live_test_123
+`)
+	f.Close()
+
+	cfg, err := LoadConfig(f.Name())
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !cfg.Email.Enabled || cfg.Email.Provider != "resend" || cfg.Email.ResendAPIKey != "re_live_test_123" {
+		t.Fatalf("unexpected email config loaded: %+v", cfg.Email)
+	}
+
+	// Verify default provider when EMAIL_PROVIDER is omitted
+	fDefault, err := os.CreateTemp("", "quicknotify-email-default-*.env")
+	if err != nil {
+		t.Fatalf("create temp file: %v", err)
+	}
+	defer os.Remove(fDefault.Name())
+	_, _ = fDefault.WriteString("EMAIL_ENABLED=false\n")
+	fDefault.Close()
+
+	cfgDefault, err := LoadConfig(fDefault.Name())
+	if err != nil {
+		t.Fatalf("LoadConfig default: %v", err)
+	}
+	if cfgDefault.Email.Provider != "smtp" {
+		t.Fatalf("expected default EMAIL_PROVIDER=smtp, got %q", cfgDefault.Email.Provider)
+	}
+}
+
