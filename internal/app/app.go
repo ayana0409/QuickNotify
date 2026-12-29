@@ -56,7 +56,14 @@ func New(envPath string) (*App, error) {
 
 	// 3. Initialise outbound adapters
 	wsHub := websocket.NewHub(logger)
-	emailSender := email.NewSMTPSender(cfg.Email, logger)
+	emailSender, err := email.NewRouterSender(email.MultiTenantConfig{
+		Default:           cfg.Email,
+		FallbackToDefault: cfg.EmailFallbackToDefault,
+		Projects:          cfg.EmailProjects,
+	}, logger)
+	if err != nil {
+		return nil, fmt.Errorf("init email sender: %w", err)
+	}
 
 	// 4. Initialise order metadata cache (Redis with in-memory fallback)
 	orderCache := initOrderCache(cfg.Redis, logger)

@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"quicknotify/internal/core/domain"
@@ -51,7 +52,7 @@ func (d *Dispatcher) ProcessEvent(ctx context.Context, env domain.NotificationEn
 			zap.String("event_id", env.EventID),
 			zap.Error(err),
 		)
-		return fmt.Errorf("envelope validation failed: %w", err)
+		return fmt.Errorf("%w: envelope validation failed: %v", domain.ErrValidation, err)
 	}
 
 	d.logger.Info("Processing notification event",
@@ -60,14 +61,17 @@ func (d *Dispatcher) ProcessEvent(ctx context.Context, env domain.NotificationEn
 		zap.String("scope", string(env.Scope)),
 	)
 
-	// 2. Iterate through requested output channels
+	// 2. Iterate through requested output channels without short-circuiting on a single channel failure
+	var channelErrs []error
 	for _, channel := range env.Channels {
 		switch channel {
 		case domain.ChannelWebSocket:
 			d.dispatchWebSocket(env)
 
 		case domain.ChannelEmail:
-			d.dispatchEmail(ctx, env)
+			if err := d.dispatchEmail(ctx, env); err != nil {
+				channelErrs = append(channelErrs, err)
+			}
 
 		default:
 			d.logger.Warn("Unsupported channel skipped",
@@ -77,7 +81,7 @@ func (d *Dispatcher) ProcessEvent(ctx context.Context, env domain.NotificationEn
 		}
 	}
 
-	return nil
+	return errors.Join(channelErrs...)
 }
 
 // dispatchWebSocket handles serialization and delivery via the WebSocket port.
@@ -128,25 +132,29 @@ func (d *Dispatcher) dispatchWebSocket(env domain.NotificationEnvelope) {
 	}
 }
 
-// dispatchEmail handles asynchronous delivery via the Email port.
-func (d *Dispatcher) dispatchEmail(ctx context.Context, env domain.NotificationEnvelope) {
+// dispatchEmail handles synchronous delivery via the Email port and propagates errors.
+func (d *Dispatcher) dispatchEmail(ctx context.Context, env domain.NotificationEnvelope) error {
 	if d.emailAdapter == nil {
 		d.logger.Warn("Email adapter is not configured")
-		return
+		return fmt.Errorf("%w: email adapter is not configured", domain.ErrDeliveryFailed)
 	}
 
 	if env.Target.Email == "" {
 		d.logger.Warn("Email channel requested but target email is empty",
 			zap.String("event_id", env.EventID),
 		)
-		return
+		return fmt.Errorf("%w: target email is empty", domain.ErrValidation)
 	}
 
-	if err := d.emailAdapter.SendEmail(ctx, env.Target, env.Content); err != nil {
+	emailCtx := domain.WithProjectID(domain.WithEventID(ctx, env.EventID), env.ProjectID)
+	if err := d.emailAdapter.SendEmail(emailCtx, env.Target, env.Content); err != nil {
 		d.logger.Error("Failed to dispatch email",
 			zap.String("event_id", env.EventID),
 			zap.Error(err),
 		)
+		return err
 	}
+
+	return nil
 }
 

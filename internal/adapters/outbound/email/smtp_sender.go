@@ -2,10 +2,12 @@ package email
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/tls"
 	"fmt"
+	"net"
+	"net/mail"
 	"net/smtp"
-	"strings"
+	"time"
 
 	"quicknotify/internal/core/domain"
 	"quicknotify/internal/core/ports"
@@ -13,17 +15,22 @@ import (
 	"go.uber.org/zap"
 )
 
-// Config holds SMTP server connection parameters.
+const defaultSMTPTimeout = 10 * time.Second
+
+// Config holds email provider and SMTP server connection parameters.
 type Config struct {
-	Host     string `mapstructure:"host"`
-	Port     int    `mapstructure:"port"`
-	Username string `mapstructure:"username"`
-	Password string `mapstructure:"password"`
-	From     string `mapstructure:"from"`
-	Enabled  bool   `mapstructure:"enabled"` // Toggle actual sending vs mock logging
+	Provider       string `mapstructure:"provider"`
+	Host           string `mapstructure:"host"`
+	Port           int    `mapstructure:"port"`
+	Username       string `mapstructure:"username"`
+	Password       string `mapstructure:"password"`
+	From           string `mapstructure:"from"`
+	ResendAPIKey   string `mapstructure:"resend_api_key"`
+	DefaultAppName string `mapstructure:"default_app_name" json:"default_app_name"`
+	Enabled        bool   `mapstructure:"enabled"` // Toggle actual sending vs mock logging
 }
 
-// SMTPSender implements ports.EmailPort for sending email notifications.
+// SMTPSender implements ports.EmailPort for synchronous SMTP email delivery.
 type SMTPSender struct {
 	cfg    Config
 	logger *zap.Logger
@@ -37,69 +44,158 @@ func NewSMTPSender(cfg Config, logger *zap.Logger) ports.EmailPort {
 	}
 }
 
-// SendEmail delivers an email notification to the specified recipient.
+// formatHeaderAddress formats a parsed mail.Address for RFC 5322 headers.
+func formatHeaderAddress(addr *mail.Address) string {
+	if addr.Name != "" {
+		return addr.String()
+	}
+	return addr.Address
+}
+
+// SendEmail validates inputs, renders content, and delivers an email synchronously via SMTP.
 func (s *SMTPSender) SendEmail(ctx context.Context, target domain.TargetInfo, content domain.ContentInfo) error {
-	if target.Email == "" {
-		s.logger.Warn("Email delivery skipped: target email is empty")
-		return nil
+	toAddr, err := validateEmailAddress(target.Email)
+	if err != nil {
+		return fmt.Errorf("%w: invalid target email: %v", domain.ErrValidation, err)
 	}
 
-	subject := "QuickNotify Notification"
-	body := s.formatBody(content)
+	fromAddr, err := validateEmailAddress(s.cfg.From)
+	if err != nil {
+		return fmt.Errorf("%w: invalid sender email: %v", domain.ErrValidation, err)
+	}
+
+	subject := resolveSubject(content)
+	rendered, err := renderContentWithDefaultAppName(content, s.cfg.DefaultAppName)
+	if err != nil {
+		return err
+	}
+
+	eventID := domain.EventIDFromContext(ctx)
+	projectID := domain.ProjectIDFromContext(ctx)
 
 	if !s.cfg.Enabled {
-		s.logger.Info("[DEV/DEMO] Email sending simulated (SMTP disabled)",
-			zap.String("to", target.Email),
+		// Never log raw email body or resetUrl even in mock/dev mode.
+		s.logger.Info("[DEV/DEMO] Email sending simulated (EMAIL_ENABLED=false)",
+			zap.String("event_id", eventID),
+			zap.String("project_id", projectID),
+			zap.String("provider", "smtp"),
+			zap.String("to", toAddr.Address),
 			zap.String("subject", subject),
-			zap.String("body", body),
+			zap.String("template_id", content.TemplateID),
 		)
 		return nil
 	}
 
-	// Format MIME message
-	addr := fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
-	message := fmt.Appendf(nil, "To: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
-		target.Email, subject, body)
-
-	var auth smtp.Auth
-	if s.cfg.Username != "" && s.cfg.Password != "" {
-		auth = smtp.PlainAuth("", s.cfg.Username, s.cfg.Password, s.cfg.Host)
+	message, err := buildMIMEMessage(
+		formatHeaderAddress(fromAddr),
+		formatHeaderAddress(toAddr),
+		subject,
+		rendered.Text,
+		rendered.HTML,
+	)
+	if err != nil {
+		return err
 	}
 
-	// Send email asynchronously in background goroutine to avoid blocking caller
-	go func() {
-		err := smtp.SendMail(addr, auth, s.cfg.From, []string{target.Email}, message)
-		if err != nil {
-			s.logger.Error("Failed to send SMTP email",
-				zap.String("to", target.Email),
-				zap.Error(err),
-			)
-			return
-		}
-		s.logger.Info("Email sent successfully via SMTP",
-			zap.String("to", target.Email),
+	if err := s.deliverSMTP(ctx, fromAddr.Address, toAddr.Address, message); err != nil {
+		s.logger.Error("Failed to send SMTP email",
+			zap.String("event_id", eventID),
+			zap.String("project_id", projectID),
+			zap.String("provider", "smtp"),
+			zap.String("to", toAddr.Address),
+			zap.String("template_id", content.TemplateID),
+			zap.Error(err),
 		)
-	}()
+		return err
+	}
 
+	s.logger.Info("Email sent successfully via SMTP",
+		zap.String("event_id", eventID),
+		zap.String("project_id", projectID),
+		zap.String("provider", "smtp"),
+		zap.String("to", toAddr.Address),
+		zap.String("template_id", content.TemplateID),
+	)
 	return nil
 }
 
-// formatBody constructs a readable text body from ContentInfo.
-func (s *SMTPSender) formatBody(content domain.ContentInfo) string {
-	switch content.Type {
-	case "raw":
-		if msg, ok := content.Data["message"].(string); ok {
-			return msg
-		}
-	case "template":
-		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("Notification [Template: %s]\n\n", content.TemplateID))
-		for k, v := range content.Data {
-			sb.WriteString(fmt.Sprintf("- %s: %v\n", k, v))
-		}
-		return sb.String()
+// deliverSMTP connects to the SMTP server (supporting Implicit TLS on port 465 and STARTTLS on other ports)
+// and transmits the RFC 5322 message synchronously within defaultSMTPTimeout.
+func (s *SMTPSender) deliverSMTP(ctx context.Context, fromEnvelope, toEnvelope string, message []byte) error {
+	dialCtx, cancel := context.WithTimeout(ctx, defaultSMTPTimeout)
+	defer cancel()
+
+	addr := fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
+	tlsCfg := &tls.Config{
+		ServerName: s.cfg.Host,
+		MinVersion: tls.VersionTLS12,
 	}
 
-	dataBytes, _ := json.MarshalIndent(content.Data, "", "  ")
-	return string(dataBytes)
+	var conn net.Conn
+	var err error
+	netDialer := &net.Dialer{Timeout: defaultSMTPTimeout}
+
+	if s.cfg.Port == 465 {
+		tlsDialer := &tls.Dialer{
+			NetDialer: netDialer,
+			Config:    tlsCfg,
+		}
+		conn, err = tlsDialer.DialContext(dialCtx, "tcp", addr)
+	} else {
+		conn, err = netDialer.DialContext(dialCtx, "tcp", addr)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: dial smtp %s: %v", domain.ErrDeliveryFailed, addr, err)
+	}
+
+	if deadline, ok := dialCtx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+
+	client, err := smtp.NewClient(conn, s.cfg.Host)
+	if err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("%w: create smtp client: %v", domain.ErrDeliveryFailed, err)
+	}
+	defer client.Close()
+
+	if s.cfg.Port != 465 {
+		if ok, _ := client.Extension("STARTTLS"); ok {
+			if err := client.StartTLS(tlsCfg); err != nil {
+				return fmt.Errorf("%w: starttls: %v", domain.ErrDeliveryFailed, err)
+			}
+		}
+	}
+
+	if s.cfg.Username != "" && s.cfg.Password != "" {
+		auth := smtp.PlainAuth("", s.cfg.Username, s.cfg.Password, s.cfg.Host)
+		if err := client.Auth(auth); err != nil {
+			return fmt.Errorf("%w: smtp auth: %v", domain.ErrDeliveryFailed, err)
+		}
+	}
+
+	if err := client.Mail(fromEnvelope); err != nil {
+		return fmt.Errorf("%w: smtp MAIL FROM: %v", domain.ErrDeliveryFailed, err)
+	}
+	if err := client.Rcpt(toEnvelope); err != nil {
+		return fmt.Errorf("%w: smtp RCPT TO: %v", domain.ErrDeliveryFailed, err)
+	}
+
+	writer, err := client.Data()
+	if err != nil {
+		return fmt.Errorf("%w: smtp DATA: %v", domain.ErrDeliveryFailed, err)
+	}
+	if _, err := writer.Write(message); err != nil {
+		_ = writer.Close()
+		return fmt.Errorf("%w: write smtp body: %v", domain.ErrDeliveryFailed, err)
+	}
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("%w: finalize smtp data: %v", domain.ErrDeliveryFailed, err)
+	}
+
+	if err := client.Quit(); err != nil {
+		return fmt.Errorf("%w: smtp QUIT: %v", domain.ErrDeliveryFailed, err)
+	}
+
+	return nil
 }

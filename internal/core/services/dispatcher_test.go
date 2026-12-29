@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"quicknotify/internal/core/domain"
 	"testing"
 
@@ -30,12 +32,19 @@ func (m *mockWSPort) PushToAll(payload []byte) error {
 }
 
 type mockEmailPort struct {
-	sentEmails []string
+	sentEmails    []string
+	lastEventID   string
+	lastProjectID string
+	lastContent   domain.ContentInfo
+	returnErr     error
 }
 
 func (m *mockEmailPort) SendEmail(ctx context.Context, target domain.TargetInfo, content domain.ContentInfo) error {
 	m.sentEmails = append(m.sentEmails, target.Email)
-	return nil
+	m.lastEventID = domain.EventIDFromContext(ctx)
+	m.lastProjectID = domain.ProjectIDFromContext(ctx)
+	m.lastContent = content
+	return m.returnErr
 }
 
 func TestDispatcher_ProcessEvent(t *testing.T) {
@@ -116,8 +125,86 @@ func TestDispatcher_ProcessEvent(t *testing.T) {
 		Scope:     domain.ScopeUser,
 		Channels:  []domain.Channel{domain.ChannelWebSocket},
 	}
-	if err := dispatcher.ProcessEvent(ctx, envInvalid); err == nil {
-		t.Fatalf("expected validation error for missing required fields")
+	if err := dispatcher.ProcessEvent(ctx, envInvalid); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("expected ErrValidation for missing required fields, got: %v", err)
+	}
+}
+
+func TestDispatcher_EmailErrorPropagationAndContext(t *testing.T) {
+	logger := zap.NewNop()
+	ctx := context.Background()
+
+	// 1. EventID and Subject are propagated to EmailPort
+	wsMock := &mockWSPort{}
+	emailMock := &mockEmailPort{}
+	dispatcher := NewDispatcher(wsMock, emailMock, logger)
+
+	envEmail := domain.NotificationEnvelope{
+		EventID:   "evt_pwd_reset_123",
+		ProjectID: "quicktest",
+		Scope:     domain.ScopeUser,
+		Channels:  []domain.Channel{domain.ChannelEmail},
+		Target:    domain.TargetInfo{Email: "user@example.com"},
+		Content: domain.ContentInfo{
+			Type:       "template",
+			TemplateID: "password_reset",
+			Subject:    "Đặt lại mật khẩu",
+			Data:       map[string]interface{}{"fullName": "Tester"},
+		},
+	}
+	if err := dispatcher.ProcessEvent(ctx, envEmail); err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	if emailMock.lastEventID != "evt_pwd_reset_123" {
+		t.Fatalf("expected event_id evt_pwd_reset_123 in context, got: %q", emailMock.lastEventID)
+	}
+	if emailMock.lastProjectID != "quicktest" {
+		t.Fatalf("expected project_id quicktest in context, got: %q", emailMock.lastProjectID)
+	}
+	if emailMock.lastContent.Subject != "Đặt lại mật khẩu" {
+		t.Fatalf("expected subject to be forwarded, got: %q", emailMock.lastContent.Subject)
+	}
+
+	// 2. Multi-channel continues WebSocket even when Email delivery fails
+	wsMock2 := &mockWSPort{}
+	emailErrMock := &mockEmailPort{
+		returnErr: fmt.Errorf("%w: smtp connection refused", domain.ErrDeliveryFailed),
+	}
+	dispatcher2 := NewDispatcher(wsMock2, emailErrMock, logger)
+
+	envMulti := domain.NotificationEnvelope{
+		EventID:   "evt_multi_err",
+		ProjectID: "quicktest",
+		Scope:     domain.ScopeUser,
+		Channels:  []domain.Channel{domain.ChannelWebSocket, domain.ChannelEmail},
+		Target:    domain.TargetInfo{UserID: "usr_456", Email: "user@example.com"},
+		Content: domain.ContentInfo{
+			Type: "raw",
+			Data: map[string]interface{}{"message": "hello"},
+		},
+	}
+	err := dispatcher2.ProcessEvent(ctx, envMulti)
+	if !errors.Is(err, domain.ErrDeliveryFailed) {
+		t.Fatalf("expected ErrDeliveryFailed, got: %v", err)
+	}
+	if len(wsMock2.pushedClient) != 1 || wsMock2.pushedClient[0] != "quicktest:usr_456" {
+		t.Fatalf("expected WebSocket delivery to still run, got: %v", wsMock2.pushedClient)
+	}
+
+	// 3. Empty target email returns ErrValidation
+	envEmptyEmail := domain.NotificationEnvelope{
+		EventID:   "evt_empty_email",
+		ProjectID: "quicktest",
+		Scope:     domain.ScopeUser,
+		Channels:  []domain.Channel{domain.ChannelEmail},
+		Target:    domain.TargetInfo{},
+		Content: domain.ContentInfo{
+			Type: "raw",
+			Data: map[string]interface{}{"message": "hello"},
+		},
+	}
+	if err := dispatcher.ProcessEvent(ctx, envEmptyEmail); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("expected ErrValidation for empty target email, got: %v", err)
 	}
 }
 

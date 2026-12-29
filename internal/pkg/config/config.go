@@ -100,14 +100,16 @@ func (r *ProjectRegistry) GetJWTSecret(projectID, defaultSecret string) string {
 
 // AppConfig represents the root application configuration.
 type AppConfig struct {
-	Server   ServerConfig    `mapstructure:"server"`
-	Auth     AuthConfig      `mapstructure:"auth"`
-	Admin    AdminConfig     `mapstructure:"admin"`
-	Projects ProjectRegistry `mapstructure:"projects"`
-	Email    email.Config    `mapstructure:"email"`
-	Kafka    KafkaConfig     `mapstructure:"kafka"`
-	Redis    RedisConfig     `mapstructure:"redis"`
-	Log      LogConfig       `mapstructure:"log"`
+	Server                 ServerConfig          `mapstructure:"server"`
+	Auth                   AuthConfig            `mapstructure:"auth"`
+	Admin                  AdminConfig           `mapstructure:"admin"`
+	Projects               ProjectRegistry       `mapstructure:"projects"`
+	Email                  email.Config          `mapstructure:"email"`
+	EmailFallbackToDefault bool                  `mapstructure:"email_fallback_to_default"`
+	EmailProjects          []email.ProjectConfig `mapstructure:"email_projects"`
+	Kafka                  KafkaConfig           `mapstructure:"kafka"`
+	Redis                  RedisConfig           `mapstructure:"redis"`
+	Log                    LogConfig             `mapstructure:"log"`
 }
 
 // ClusterConfig represents an individual Kafka cluster.
@@ -197,11 +199,23 @@ func LoadConfig(envPath string) (*AppConfig, error) {
 
 	// --- Email ---
 	cfg.Email.Enabled = getBool(env, "EMAIL_ENABLED", false)
+	cfg.Email.Provider = getString(env, "EMAIL_PROVIDER", "smtp")
 	cfg.Email.Host = getString(env, "EMAIL_HOST", "localhost")
 	cfg.Email.Port = getInt(env, "EMAIL_PORT", 587)
 	cfg.Email.Username = getString(env, "EMAIL_USERNAME", "")
 	cfg.Email.Password = getString(env, "EMAIL_PASSWORD", "")
 	cfg.Email.From = getString(env, "EMAIL_FROM", "no-reply@quicknotify.local")
+	cfg.Email.ResendAPIKey = getString(env, "RESEND_API_KEY", "")
+	cfg.EmailFallbackToDefault = getBool(env, "EMAIL_FALLBACK_TO_DEFAULT", true)
+
+	emailProjectsJSON := getString(env, "EMAIL_PROJECTS", "")
+	if emailProjectsJSON != "" {
+		emailProjects, err := parseEmailProjects(emailProjectsJSON)
+		if err != nil {
+			return nil, fmt.Errorf("parse EMAIL_PROJECTS: %w", err)
+		}
+		cfg.EmailProjects = emailProjects
+	}
 
 	// --- Log ---
 	cfg.Log.Level = getString(env, "LOG_LEVEL", "debug")
@@ -238,6 +252,20 @@ func parseProjectCredentials(jsonStr string) (*ProjectRegistry, error) {
 	}
 
 	return registry, nil
+}
+
+// parseEmailProjects unmarshals the EMAIL_PROJECTS JSON array string.
+func parseEmailProjects(jsonStr string) ([]email.ProjectConfig, error) {
+	s := strings.TrimSpace(jsonStr)
+	if len(s) >= 2 && ((s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '"' && s[len(s)-1] == '"')) {
+		s = s[1 : len(s)-1]
+	}
+
+	var projects []email.ProjectConfig
+	if err := json.Unmarshal([]byte(s), &projects); err != nil {
+		return nil, fmt.Errorf("invalid EMAIL_PROJECTS JSON: %w", err)
+	}
+	return projects, nil
 }
 
 // LoadConsumersConfig is kept for backward compatibility with tests.
